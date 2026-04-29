@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SSE — Deployment Logs</title>
+  <link rel="stylesheet" href="/static/terminal.css" />
+</head>
+<body>
+<div class="terminal-wrapper">
+  <div class="page-header">
+    <div style="display:flex;align-items:center;gap:.75rem;">
+      <span class="tech-badge tech-badge-sse">SSE</span>
+      <h1>Server-Sent Events</h1>
+    </div>
+    <nav class="nav"><a href="/">← Back to overview</a></nav>
+  </div>
+
+  <div class="top-bar">
+    <span class="status-dot" id="dot"></span>
+    <span class="status-label" id="status-label">Idle</span>
+    <button class="btn btn-primary" id="btn-start">▶ Start Deployment</button>
+    <button class="btn" id="btn-clear" disabled>Clear</button>
+  </div>
+
+  <div class="terminal">
+    <div class="terminal-titlebar">
+      <span class="dot dot-red"></span>
+      <span class="dot dot-yellow"></span>
+      <span class="dot dot-green"></span>
+      <span class="terminal-title">deployment — prod-cluster-01 — bash</span>
+    </div>
+    <div class="terminal-body" id="log-body">
+      <div class="empty-state" id="empty">
+        <span class="icon">📡</span>
+        <p>Click "Start Deployment" to begin streaming via SSE</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="info-box">
+    <strong style="color:#c9d1d9">How it works:</strong> The browser calls
+    <code>new EventSource("/stream/sse")</code>. The server responds with
+    <code>Content-Type: text/event-stream</code> and keeps the HTTP connection
+    open, flushing <code>data: {...}\n\n</code> frames as logs are produced.
+    The browser fires an <code>onmessage</code> event for each frame.
+    If the connection drops, the browser automatically reconnects using the
+    last received <code>id:</code> field.
+  </div>
+</div>
+
+<script>
+  const dot         = document.getElementById("dot");
+  const statusLabel = document.getElementById("status-label");
+  const btnStart    = document.getElementById("btn-start");
+  const btnClear    = document.getElementById("btn-clear");
+  const logBody     = document.getElementById("log-body");
+  const empty       = document.getElementById("empty");
+
+  let es = null;
+
+  function setStatus(state, text) {
+    dot.className = "status-dot " + state;
+    statusLabel.textContent = text;
+  }
+
+  function appendLog({ timestamp, level, message }) {
+    if (empty) empty.remove();
+    const line = document.createElement("div");
+    line.className = `log-line ${level}`;
+    line.innerHTML =
+      `<span class="log-ts">[${timestamp}]</span>` +
+      `<span class="log-msg">${escHtml(message)}</span>`;
+    logBody.appendChild(line);
+    logBody.scrollTop = logBody.scrollHeight;
+  }
+
+  function escHtml(str) {
+    return str.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  }
+
+  function startDeployment() {
+    if (es) { es.close(); es = null; }
+
+    btnStart.disabled = true;
+    btnClear.disabled = true;
+    setStatus("streaming", "Connecting…");
+
+    es = new EventSource("/stream/sse");
+    window._es = es;   // expose so you can inspect in console: _es.lastEventId
+
+    es.onopen = () => setStatus("streaming", "Streaming");
+
+    es.onmessage = (evt) => {
+      console.log("lastEventId:", evt.lastEventId, "| readyState:", es.readyState);
+      const data = JSON.parse(evt.data);
+      if (data.done) {
+        es.close(); es = null;
+        setStatus("done", "Complete");
+        btnStart.textContent = "▶ Re-deploy";
+        btnStart.disabled = false;
+        btnClear.disabled = false;
+        return;
+      }
+      appendLog(data);
+    };
+
+    // Do NOT call es.close() here — that destroys the EventSource and kills
+    // the browser's built-in auto-reconnect. Just update the status and let
+    // the browser retry (it will send Last-Event-ID automatically on reconnect).
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        // Server explicitly closed the stream (not a network drop) — treat as done.
+        setStatus("error", "Connection closed");
+        es = null;
+        btnStart.disabled = false;
+      } else {
+        // CONNECTING (0) means browser is already retrying — show it.
+        setStatus("streaming", "Reconnecting…");
+      }
+    };
+  }
+
+  btnStart.addEventListener("click", startDeployment);
+
+  btnClear.addEventListener("click", () => {
+    logBody.innerHTML = `<div class="empty-state" id="empty">
+      <span class="icon">📡</span>
+      <p>Click "Start Deployment" to begin streaming via SSE</p>
+    </div>`;
+    btnClear.disabled = true;
+    btnStart.textContent = "▶ Start Deployment";
+    setStatus("", "Idle");
+  });
+</script>
+</body>
+</html>

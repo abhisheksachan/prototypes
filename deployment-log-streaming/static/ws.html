@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebSocket — Deployment Logs</title>
+  <link rel="stylesheet" href="/static/terminal.css" />
+</head>
+<body>
+<div class="terminal-wrapper">
+  <div class="page-header">
+    <div style="display:flex;align-items:center;gap:.75rem;">
+      <span class="tech-badge tech-badge-ws">WebSocket</span>
+      <h1>WebSockets</h1>
+    </div>
+    <nav class="nav"><a href="/">← Back to overview</a></nav>
+  </div>
+
+  <div class="top-bar">
+    <span class="status-dot" id="dot"></span>
+    <span class="status-label" id="status-label">Idle</span>
+    <button class="btn btn-primary" id="btn-start">▶ Start Deployment</button>
+    <button class="btn" id="btn-clear" disabled>Clear</button>
+    <!-- Bonus: client-to-server message to demonstrate bidirectionality -->
+    <button class="btn" id="btn-ping" disabled title="Send a ping to the server">Ping Server</button>
+  </div>
+
+  <div class="terminal">
+    <div class="terminal-titlebar">
+      <span class="dot dot-red"></span>
+      <span class="dot dot-yellow"></span>
+      <span class="dot dot-green"></span>
+      <span class="terminal-title">deployment — prod-cluster-01 — bash</span>
+    </div>
+    <div class="terminal-body" id="log-body">
+      <div class="empty-state" id="empty">
+        <span class="icon">🔌</span>
+        <p>Click "Start Deployment" to begin streaming via WebSocket</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="info-box">
+    <strong style="color:#c9d1d9">How it works:</strong>
+    <code>new WebSocket("ws://…/stream/ws")</code> performs an HTTP upgrade
+    handshake, establishing a persistent TCP connection. Both sides can send
+    frames at any time — the server streams log events, and the client can
+    send messages back (try <strong>Ping Server</strong> while streaming).
+    Unlike SSE, reconnection must be handled manually if the socket closes
+    unexpectedly.
+  </div>
+</div>
+
+<script>
+  const dot         = document.getElementById("dot");
+  const statusLabel = document.getElementById("status-label");
+  const btnStart    = document.getElementById("btn-start");
+  const btnClear    = document.getElementById("btn-clear");
+  const btnPing     = document.getElementById("btn-ping");
+  const logBody     = document.getElementById("log-body");
+
+  let ws = null;
+
+  function setStatus(state, text) {
+    dot.className = "status-dot " + state;
+    statusLabel.textContent = text;
+  }
+
+  function escHtml(str) {
+    return str.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  }
+
+  function appendLog({ timestamp, level, message }) {
+    const emptyEl = document.getElementById("empty");
+    if (emptyEl) emptyEl.remove();
+    const line = document.createElement("div");
+    line.className = `log-line ${level}`;
+    line.innerHTML =
+      `<span class="log-ts">[${timestamp}]</span>` +
+      `<span class="log-msg">${escHtml(message)}</span>`;
+    logBody.appendChild(line);
+    logBody.scrollTop = logBody.scrollHeight;
+  }
+
+  function appendSystem(message) {
+    const line = document.createElement("div");
+    line.className = "log-line info";
+    const now = new Date().toTimeString().slice(0, 8);
+    line.innerHTML =
+      `<span class="log-ts">[${now}]</span>` +
+      `<span class="log-msg" style="color:#484f58;font-style:italic">${escHtml(message)}</span>`;
+    logBody.appendChild(line);
+    logBody.scrollTop = logBody.scrollHeight;
+  }
+
+  function startDeployment() {
+    if (ws) { ws.close(); ws = null; }
+
+    btnStart.disabled = true;
+    btnClear.disabled = true;
+    btnPing.disabled  = true;
+    setStatus("streaming", "Connecting…");
+
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/stream/ws`);
+
+    ws.onopen = () => {
+      setStatus("connected", "Connected");
+      btnPing.disabled = false;
+      setTimeout(() => setStatus("streaming", "Streaming"), 300);
+    };
+
+    ws.onmessage = (evt) => {
+      const data = JSON.parse(evt.data);
+
+      // Server echoed our ping back
+      if (data.pong) {
+        appendSystem(`← pong received from server (${data.pong})`);
+        return;
+      }
+
+      if (data.done) {
+        ws.close(); ws = null;
+        setStatus("done", "Complete");
+        btnStart.textContent = "▶ Re-deploy";
+        btnStart.disabled = false;
+        btnClear.disabled = false;
+        btnPing.disabled  = true;
+        return;
+      }
+
+      appendLog(data);
+    };
+
+    ws.onerror = () => setStatus("error", "Connection error");
+
+    ws.onclose = () => {
+      if (dot.classList.contains("streaming") || dot.classList.contains("connected")) {
+        setStatus("error", "Disconnected");
+        btnStart.disabled = false;
+        btnPing.disabled  = true;
+      }
+    };
+  }
+
+  btnStart.addEventListener("click", startDeployment);
+
+  btnPing.addEventListener("click", () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const ts = new Date().toISOString();
+    ws.send(JSON.stringify({ ping: ts }));
+    appendSystem(`→ ping sent to server`);
+  });
+
+  btnClear.addEventListener("click", () => {
+    logBody.innerHTML = `<div class="empty-state" id="empty">
+      <span class="icon">🔌</span>
+      <p>Click "Start Deployment" to begin streaming via WebSocket</p>
+    </div>`;
+    btnClear.disabled = true;
+    btnStart.textContent = "▶ Start Deployment";
+    setStatus("", "Idle");
+  });
+</script>
+</body>
+</html>
